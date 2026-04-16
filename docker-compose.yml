@@ -1,0 +1,31 @@
+version: '3.8'
+
+services:
+  db:
+    # We use the official pgvector image which includes PostgreSQL 16 + the vector extension
+    image: pgvector/pgvector:pg16
+    container_name: gamerchat-db
+    restart: always
+    environment:
+      POSTGRES_USER: dev_user
+      POSTGRES_PASSWORD: dev_password
+      POSTGRES_DB: gamerchat_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  goc-rag-retriever:
+    # This builds the mock Express API from the local directory
+    build: ../goc-rag-retriever
+    container_name: goc-rag-retriever
+    restart: always
+    ports:
+      - "3000:3000"
+    environment:
+      - PORT=3000
+    depends_on:
+      - db
+
+volumes:
+  pgdata:
