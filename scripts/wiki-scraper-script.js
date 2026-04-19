@@ -1,4 +1,4 @@
-const fs = require('fs').promises;
+const { Client } = require('pg');
 
 // --- Configuration ---
 // List of MediaWiki API endpoints you want to scrape
@@ -8,7 +8,16 @@ const WIKI_APIS = [
 
 // Limit the number of pages to fetch per wiki to avoid massive runtime for the POC
 const MAX_PAGES_PER_WIKI = 50;
-const OUTPUT_FILE = "gaming_lore_dataset.json";
+
+// PostgreSQL connection configuration
+// Matches the settings in docker-compose.yml
+const dbConfig = {
+    user: 'dev_user',
+    host: 'localhost',
+    database: 'gamerchat_db',
+    password: 'dev_password',
+    port: 5432,
+};
 
 // Helper function to pause execution and avoid API rate limits
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -54,17 +63,18 @@ async function fetchAllPageTitles(apiUrl, limit) {
  * Hits the MediaWiki API to get the text content of a specific page.
  * @param {string} pageTitle
  * @param {string} apiUrl
- * @returns {Promise<string|null>} The page text
+ * @returns {Promise<Object|null>} Object containing text, author, timestamp, and categories
  */
 async function fetchPageExtract(pageTitle, apiUrl) {
     // Fandom often disables the TextExtracts extension, so we fetch the raw Wikitext instead.
-    // LLMs are exceptionally good at reading Wikitext (including infoboxes).
+    // We are now also fetching user (author), timestamp (date_added), and categories.
     const params = new URLSearchParams({
         action: "query",
         format: "json",
         titles: pageTitle,
-        prop: "revisions",
-        rvprop: "content",
+        prop: "revisions|categories", // Added categories
+        rvprop: "content|user|timestamp",
+        cllimit: "max", // Fetch as many categories as possible
         redirects: "1"    // Resolves redirects automatically
     });
 
@@ -93,11 +103,23 @@ async function fetchPageExtract(pageTitle, apiUrl) {
 
         if (!revisions || revisions.length === 0) {
             console.warn(`⚠️ Revisions property for page: ${pageTitle} at ${apiUrl} is null`);
-            return "";
+            return null;
         }
 
+        const revision = revisions[0];
+
         // Extract the wikitext (supports both modern slots and older MediaWiki formats)
-        return revisions[0]?.slots?.main?.['*'] || revisions[0]?.['*'] || "";
+        const text = revision?.slots?.main?.['*'] || revision?.['*'] || "";
+        const author = revision?.user || "Unknown";
+        const timestamp = revision?.timestamp || new Date().toISOString();
+
+        // Extract and format the categories
+        const categoryList = pages[pageId].categories || [];
+        const category = categoryList.length > 0
+            ? categoryList.map(c => c.title.replace('Category:', '')).join(', ').substring(0, 250) // Cap to 250 chars for the DB VARCHAR
+            : "Unknown";
+
+        return { text, author, timestamp, category };
 
     } catch (error) {
         console.error(`❌ Error fetching ${pageTitle} from ${apiUrl}:`, error.message);
@@ -106,7 +128,7 @@ async function fetchPageExtract(pageTitle, apiUrl) {
 }
 
 /**
- * Iterates through the target wikis, dynamically fetches titles, gets extracts, and saves them to JSON.
+ * Iterates through the target wikis, dynamically fetches titles, gets extracts, and saves them to DB.
  */
 async function buildDataset() {
     const dataset = [];
@@ -123,15 +145,18 @@ async function buildDataset() {
         // 2. Fetch the content for each title
         for (const title of pagesToScrape) {
             console.log(`Fetching: ${title}`);
-            const text = await fetchPageExtract(title, apiUrl);
+            const pageData = await fetchPageExtract(title, apiUrl);
 
-            if (text) {
+            if (pageData && pageData.text) {
                 // Append metadata here so that in Task 2.5, when loading into pgvector,
                 // you can filter by source or entity.
                 dataset.push({
-                    entity_name: title,
+                    title: title,
                     source: apiUrl,
-                    text: text
+                    text: pageData.text,
+                    date_added: pageData.timestamp,
+                    author: pageData.author,
+                    category: pageData.category
                 });
             }
 
@@ -140,12 +165,28 @@ async function buildDataset() {
         }
     }
 
-    // Save the array to a JSON file
+    // Save the array directly to PostgreSQL
+    console.log(`\nConnecting to PostgreSQL to save ${dataset.length} documents...`);
+    const client = new Client(dbConfig);
+
     try {
-        await fs.writeFile(OUTPUT_FILE, JSON.stringify(dataset, null, 4), 'utf8');
-        console.log(`\n✅ Successfully saved ${dataset.length} documents to ${OUTPUT_FILE}`);
-    } catch (writeError) {
-        console.error(`\n❌ Failed to write JSON file:`, writeError.message);
+        await client.connect();
+
+        // Note: Table creation is now handled by the docker-compose init-db.sql script.
+
+        // Insert each document into the database
+        for (const doc of dataset) {
+            await client.query(
+                `INSERT INTO t_fandom_documents (title, source, text, date_added, author, category) VALUES ($1, $2, $3, $4, $5, $6)`,
+                [doc.title, doc.source, doc.text, doc.date_added, doc.author, doc.category]
+            );
+        }
+
+        console.log(`\n✅ Successfully saved ${dataset.length} documents to PostgreSQL database!`);
+    } catch (dbError) {
+        console.error(`\n❌ Failed to write to database:`, dbError.message);
+    } finally {
+        await client.end();
     }
 }
 
