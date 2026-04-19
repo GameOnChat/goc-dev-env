@@ -1,0 +1,23 @@
+{
+  "name": "goc-dev-env",
+  "version": "1.0.0",
+  "description": "",
+  "homepage": "https://github.com/GameOnChat/goc-dev-env#readme",
+  "bugs": {
+    "url": "https://github.com/GameOnChat/goc-dev-env/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GameOnChat/goc-dev-env.git"
+  },
+  "license": "ISC",
+  "author": "",
+  "type": "commonjs",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "dependencies": {
+    "pg": "^8.20.0"
+  }
+}
