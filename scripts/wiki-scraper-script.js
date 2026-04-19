@@ -12,10 +12,10 @@ const MAX_PAGES_PER_WIKI = 50;
 // PostgreSQL connection configuration
 // Matches the settings in docker-compose.yml
 const dbConfig = {
-    user: 'dev_user',
+    user: process.env.POSTGRES_USER,
     host: 'localhost',
-    database: 'gamerchat_db',
-    password: 'dev_password',
+    database: process.env.POSTGRES_DB,
+    password: process.env.POSTGRES_PASSWORD,
     port: 5432,
 };
 
