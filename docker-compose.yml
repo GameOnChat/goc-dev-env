@@ -7,18 +7,19 @@ services:
     container_name: gamerchat-db
     restart: always
     environment:
-      POSTGRES_USER: dev_user
-      POSTGRES_PASSWORD: dev_password
-      POSTGRES_DB: gamerchat_db
+      POSTGRES_USER: ragu
+      POSTGRES_PASSWORD: ragpassword
+      POSTGRES_DB: ragdb
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./db-init/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
 
   goc-rag-retriever:
     # This builds the mock Express API from the local directory
-    build: ../goc-rag-retriever
-    container_name: goc-rag-retriever
+    build: ./goc-rag-retriever
+    container_name: gamerchat-mock-retriever
     restart: always
     ports:
       - "3000:3000"
