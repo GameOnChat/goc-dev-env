@@ -8,24 +8,32 @@ CREATE EXTENSION IF NOT EXISTS vector;
 
 -- 2. Main documents table (Adapted to match our wiki scraper output)
 CREATE TABLE IF NOT EXISTS t_fandom_documents (
-                                                  id BIGSERIAL PRIMARY KEY,
-                                                  title VARCHAR(255),
-                                                  source VARCHAR(255),
-                                                  text TEXT,
-                                                  date_added TIMESTAMP,
-                                                  author VARCHAR(255),
-                                                  category VARCHAR(255),
-                                                  created_at TIMESTAMP DEFAULT NOW()
+  id BIGSERIAL PRIMARY KEY,
+  title VARCHAR(255),
+    source VARCHAR(255),
+    text TEXT,
+    date_added TIMESTAMP,
+    author VARCHAR(255),
+    category VARCHAR(255),
+    created_at TIMESTAMP DEFAULT NOW()
 );
 
 -- 3. Document chunks table for embeddings
 CREATE TABLE IF NOT EXISTS t_fandom_document_chunks (
-                                                        id BIGSERIAL PRIMARY KEY,
-                                                        doc_id BIGSERIAL NOT NULL REFERENCES t_fandom_documents(id),
-                                                        chunk JSONB,
+    id BIGSERIAL PRIMARY KEY,
+    doc_id BIGSERIAL NOT NULL REFERENCES t_fandom_documents(id),
+    chunk JSONB,
     -- OpenAI text-embedding-3-small outputs 1536 dimensions
-                                                        embedding VECTOR(1536),
-                                                        created_at TIMESTAMP DEFAULT NOW()
+    embedding VECTOR(1536),
+    created_at TIMESTAMP DEFAULT NOW()
+);
+
+-- 4. Create t_games table
+CREATE TABLE IF NOT EXISTS t_games (
+    id BIGSERIAL PRIMARY KEY,
+    title VARCHAR(255) NOT NULL,
+    fandom_url VARCHAR(255) UNIQUE NOT NULL,
+    last_time_scraped TIMESTAMP
 );
 
 -- 4. Create HNSW index for fast vector similarity search

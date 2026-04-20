@@ -6,10 +6,8 @@ services:
     image: pgvector/pgvector:pg16
     container_name: gamerchat-db
     restart: always
-    environment:
-      POSTGRES_USER: ragu
-      POSTGRES_PASSWORD: ragpassword
-      POSTGRES_DB: ragdb
+    env_file:
+      - .env
     ports:
       - "5432:5432"
     volumes:

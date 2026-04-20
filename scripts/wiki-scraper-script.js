@@ -1,14 +1,8 @@
 const { Client } = require('pg');
 const Parser = require('wikiparser-node');
 
-// --- Configuration ---
-// List of MediaWiki API endpoints you want to scrape
-const WIKI_APIS = [
-    "https://eldenring.fandom.com/api.php"
-];
-
 // Limit the number of pages to fetch per wiki to avoid massive runtime for the POC
-const MAX_PAGES_PER_WIKI = 50000;
+const MAX_PAGES_PER_WIKI = 5000;
 
 // Configurable batch size for parallel fetching
 const CONCURRENT_BATCH_SIZE = 10;
@@ -245,86 +239,135 @@ async function fetchPageExtract(pageTitle, apiUrl) {
 }
 
 /**
- * Iterates through the target wikis, dynamically fetches titles, gets extracts, and saves them to DB.
+ * Fetches games to scrape from the database, prioritizing those that
+ * have never been scraped or were scraped longest ago.
+ * @param {Client} client - The connected PostgreSQL client
+ * @returns {Promise<Array>} Array of game objects to scrape
  */
-async function buildDataset() {
-    const dataset = [];
+async function fetchGamesToScrape(client) {
+    const gamesResult = await client.query('SELECT id, title, fandom_url FROM t_games ORDER BY last_time_scraped NULLS FIRST');
+    const games = gamesResult.rows;
 
-    // Iterate over the configured APIs
-    for (const apiUrl of WIKI_APIS) {
-        // 0. Fetch and display wiki statistics
-        await checkWikiStatistics(apiUrl);
-
-        // 1. Fetch the dynamic list of titles using pagination
-        const pagesToScrape = await fetchAllPageTitles(apiUrl, MAX_PAGES_PER_WIKI);
-
-        if (pagesToScrape.length === 0) continue;
-
-        console.log(`\nStarting content extraction from ${apiUrl} (in batches of ${CONCURRENT_BATCH_SIZE})...`);
-
-        // 2. Fetch the content in parallel batches
-        for (let i = 0; i < pagesToScrape.length; i += CONCURRENT_BATCH_SIZE) {
-            const batchTitles = pagesToScrape.slice(i, i + CONCURRENT_BATCH_SIZE);
-            const batchNum = Math.floor(i / CONCURRENT_BATCH_SIZE) + 1;
-            const totalBatches = Math.ceil(pagesToScrape.length / CONCURRENT_BATCH_SIZE);
-
-            console.log(`\nProcessing Batch ${batchNum}/${totalBatches}...`);
-
-            // Create an array of Promises for the current batch
-            const batchPromises = batchTitles.map(async (title) => {
-                console.log(`  -> Fetching: ${title}`);
-                const pageData = await fetchPageExtract(title, apiUrl);
-
-                if (pageData && pageData.text) {
-                    return {
-                        title: title,
-                        source: apiUrl,
-                        text: pageData.text,
-                        date_added: pageData.timestamp,
-                        author: pageData.author,
-                        category: pageData.category
-                    };
-                }
-                return null; // Return null if fetching failed or text is empty
-            });
-
-            // Wait for all requests in the current batch to settle (resolve or reject)
-            const batchResults = await Promise.allSettled(batchPromises);
-
-            // Extract successful results and push valid data into our dataset
-            for (const outcome of batchResults) {
-                if (outcome.status === 'fulfilled' && outcome.value) {
-                    dataset.push(outcome.value);
-                } else if (outcome.status === 'rejected') {
-                    console.warn(`  ⚠️ A request in the batch failed:`, outcome.reason);
-                }
-            }
-
-            // Be polite to the API to avoid getting IP banned
-            await delay(1000);
-        }
+    if (games.length === 0) {
+        console.log("⚠️ No games found in the t_games table. Please insert some games into the database first.");
     }
 
-    // Save the array directly to PostgreSQL
-    console.log(`\nConnecting to PostgreSQL to save ${dataset.length} documents...`);
-    const client = new Client(dbConfig);
+    return games;
+}
 
-    try {
-        await client.connect();
+/**
+ * Processes a single game by fetching its pages, extracting content in batches,
+ * and saving the documents to the database.
+ * @param {Object} game - The game object from the database
+ * @param {Client} client - The connected PostgreSQL client
+ */
+async function processSingleGame(game, client) {
+    const apiUrl = game.fandom_url;
+    console.log(`\n======================================================`);
+    console.log(`🎮 Starting extraction for: ${game.title}`);
+    console.log(`======================================================`);
 
-        // Note: Table creation is now handled by the docker-compose init-db.sql script.
+    // We now scope the dataset array PER GAME to avoid out-of-memory errors
+    // when scraping hundreds of wikis.
+    const dataset = [];
 
-        // Insert each document into the database
+    // 0. Fetch and display wiki statistics
+    await checkWikiStatistics(apiUrl);
+
+    // 1. Fetch the dynamic list of titles using pagination
+    const pagesToScrape = await fetchAllPageTitles(apiUrl, MAX_PAGES_PER_WIKI);
+
+    if (pagesToScrape.length === 0) {
+        // Mark as scraped even if empty so we don't infinitely retry a broken wiki
+        await client.query('UPDATE t_games SET last_time_scraped = CURRENT_TIMESTAMP WHERE id = $1', [game.id]);
+        return;
+    }
+
+    console.log(`\nStarting content extraction from ${apiUrl} (in batches of ${CONCURRENT_BATCH_SIZE})...`);
+
+    // 2. Fetch the content in parallel batches
+    for (let i = 0; i < pagesToScrape.length; i += CONCURRENT_BATCH_SIZE) {
+        const batchTitles = pagesToScrape.slice(i, i + CONCURRENT_BATCH_SIZE);
+        const batchNum = Math.floor(i / CONCURRENT_BATCH_SIZE) + 1;
+        const totalBatches = Math.ceil(pagesToScrape.length / CONCURRENT_BATCH_SIZE);
+
+        console.log(`\nProcessing Batch ${batchNum}/${totalBatches}...`);
+
+        // Create an array of Promises for the current batch
+        const batchPromises = batchTitles.map(async (title) => {
+            console.log(`  -> Fetching: ${title}`);
+            const pageData = await fetchPageExtract(title, apiUrl);
+
+            if (pageData && pageData.text) {
+                return {
+                    title: title,
+                    source: apiUrl,
+                    text: pageData.text,
+                    date_added: pageData.timestamp,
+                    author: pageData.author,
+                    category: pageData.category
+                };
+            }
+            return null; // Return null if fetching failed or text is empty
+        });
+
+        // Wait for all requests in the current batch to settle (resolve or reject)
+        const batchResults = await Promise.allSettled(batchPromises);
+
+        // Extract successful results and push valid data into our dataset
+        for (const outcome of batchResults) {
+            if (outcome.status === 'fulfilled' && outcome.value) {
+                dataset.push(outcome.value);
+            } else if (outcome.status === 'rejected') {
+                console.warn(`  ⚠️ A request in the batch failed:`, outcome.reason);
+            }
+        }
+
+        // Be polite to the API to avoid getting IP banned
+        await delay(1000);
+    }
+
+    // 3. Save the current game's dataset directly to PostgreSQL
+    if (dataset.length > 0) {
+        console.log(`\nSaving ${dataset.length} documents for ${game.title} to database...`);
+
         for (const doc of dataset) {
             await client.query(
                 `INSERT INTO t_fandom_documents (title, source, text, date_added, author, category) VALUES ($1, $2, $3, $4, $5, $6)`,
                 [doc.title, doc.source, doc.text, doc.date_added, doc.author, doc.category]
             );
         }
+        console.log(`✅ Successfully saved documents for ${game.title}!`);
+    }
 
-        console.log(`\n✅ Successfully saved ${dataset.length} documents to PostgreSQL database!`);
-    } catch (dbError) {
-        console.error(`\n❌ Failed to write to database:`, dbError.message);
+    // 4. Update the last_time_scraped timestamp for this game
+    await client.query('UPDATE t_games SET last_time_scraped = CURRENT_TIMESTAMP WHERE id = $1', [game.id]);
+}
+
+/**
+ * Iterates through the target wikis, dynamically fetches titles, gets extracts, and saves them to DB.
+ */
+async function buildDataset() {
+    console.log(`\nConnecting to PostgreSQL to fetch target games...`);
+    const client = new Client(dbConfig);
+
+    try {
+        await client.connect();
+
+        const games = await fetchGamesToScrape(client);
+
+        if (games.length === 0) {
+            return;
+        }
+
+        console.log(`✅ Found ${games.length} games to process.`);
+
+        // Iterate over the configured games from the DB
+        for (const game of games) {
+            await processSingleGame(game, client);
+        }
+    } catch (err) {
+        console.error(`\n❌ Script failed:`, err.message);
     } finally {
         await client.end();
     }
