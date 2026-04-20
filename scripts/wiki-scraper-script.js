@@ -1,11 +1,20 @@
-const { Client } = require('pg');
+require('dotenv').config({ path: '../.env' });
+const { Pool } = require('pg'); // Upgraded to Pool for concurrent connections
 const Parser = require('wikiparser-node');
+const cliProgress = require('cli-progress');
 
 // Limit the number of pages to fetch per wiki to avoid massive runtime for the POC
-const MAX_PAGES_PER_WIKI = 5000;
+const MAX_PAGES_PER_WIKI = parseInt(process.env.MAX_PAGES_PER_WIKI || '5000', 10);
 
-// Configurable batch size for parallel fetching
-const CONCURRENT_BATCH_SIZE = 10;
+// Configurable batch size for parallel page fetching inside a single wiki
+const CONCURRENT_BATCH_SIZE = parseInt(process.env.CONCURRENT_BATCH_SIZE || '10', 10);
+
+// Configurable maximum number of wikis/games to scrape concurrently
+// (Prevents terminal UI from glitching out and network from flooding)
+const MAX_CONCURRENT_GAMES = parseInt(process.env.MAX_CONCURRENT_GAMES || '3', 10);
+
+// Verbose logging flag - suppresses detailed prints if false
+const VERBOSE = process.env.VERBOSE === 'true';
 
 // PostgreSQL connection configuration
 // Matches the settings in docker-compose.yml
@@ -16,6 +25,28 @@ const dbConfig = {
     password: process.env.POSTGRES_PASSWORD,
     port: 5432,
 };
+
+// Print non-sensitive environment variables and configuration at startup
+console.log('\n--- Script Configuration ---');
+console.log(`MAX_PAGES_PER_WIKI: ${MAX_PAGES_PER_WIKI}`);
+console.log(`CONCURRENT_BATCH_SIZE: ${CONCURRENT_BATCH_SIZE}`);
+console.log(`MAX_CONCURRENT_GAMES: ${MAX_CONCURRENT_GAMES}`);
+console.log(`VERBOSE: ${VERBOSE}`);
+console.log(`POSTGRES_USER: ${dbConfig.user}`);
+console.log(`POSTGRES_DB: ${dbConfig.database}`);
+console.log('----------------------------\n');
+
+// Helper logging functions to respect the VERBOSE flag
+function log(msg) {
+    if (VERBOSE) console.log(msg);
+}
+
+function warn(msg, err) {
+    if (VERBOSE) {
+        if (err) console.warn(msg, err);
+        else console.warn(msg);
+    }
+}
 
 // Helper function to pause execution and avoid API rate limits
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -61,7 +92,7 @@ function cleanWikiText(text) {
  * @param {string} apiUrl
  */
 async function checkWikiStatistics(apiUrl) {
-    console.log(`\n📊 Checking site statistics for ${apiUrl}...`);
+    log(`\n📊 Checking site statistics for ${apiUrl}...`);
 
     const params = new URLSearchParams({
         action: "query",
@@ -80,13 +111,13 @@ async function checkWikiStatistics(apiUrl) {
         const stats = data?.query?.statistics;
 
         if (stats) {
-            console.log(`   - Total Articles (Content Pages): ${stats.articles.toLocaleString()}`);
-            console.log(`   - Total Pages (Including Talk, Redirects, etc.): ${stats.pages.toLocaleString()}`);
+            log(`   - Total Articles (Content Pages): ${stats.articles.toLocaleString()}`);
+            log(`   - Total Pages (Including Talk, Redirects, etc.): ${stats.pages.toLocaleString()}`);
         } else {
-            console.log(`   - Statistics not available.`);
+            log(`   - Statistics not available.`);
         }
     } catch (error) {
-        console.error(`❌ Error fetching statistics for ${apiUrl}:`, error.message);
+        warn(`❌ Error fetching statistics for ${apiUrl}:`, error.message);
     }
 }
 
@@ -98,7 +129,7 @@ async function checkWikiStatistics(apiUrl) {
  * @returns {Promise<string[]>} Array of page titles
  */
 async function fetchAllPageTitles(apiUrl, limit) {
-    console.log(`\nFetching list of pages from ${apiUrl}...`);
+    log(`\nFetching list of pages from ${apiUrl}...`);
 
     let allTitles = [];
     let apcontinue = null;
@@ -132,7 +163,7 @@ async function fetchAllPageTitles(apiUrl, limit) {
             const titles = pages.map(page => page.title);
             allTitles = allTitles.concat(titles);
 
-            console.log(`   Fetched ${allTitles.length} titles so far...`);
+            log(`   Fetched ${allTitles.length} titles so far...`);
 
             // Check if there are more pages to fetch
             if (data.continue && data.continue.apcontinue) {
@@ -151,12 +182,12 @@ async function fetchAllPageTitles(apiUrl, limit) {
             await delay(500);
 
         } catch (error) {
-            console.error(`❌ Error fetching page list from ${apiUrl}:`, error.message);
+            warn(`❌ Error fetching page list from ${apiUrl}:`, error.message);
             break;
         }
     }
 
-    console.log(`✅ Found a total of ${allTitles.length} pages to scrape.`);
+    log(`✅ Found a total of ${allTitles.length} pages to scrape.`);
     return allTitles;
 }
 
@@ -196,14 +227,14 @@ async function fetchPageExtract(pageTitle, apiUrl) {
         const pageId = Object.keys(pages)[0];
 
         if (pageId === "-1") {
-            console.warn(`⚠️ Page not found: ${pageTitle} at ${apiUrl}`);
+            warn(`⚠️ Page not found: ${pageTitle} at ${apiUrl}`);
             return null;
         }
 
         const revisions = pages[pageId].revisions;
 
         if (!revisions || revisions.length === 0) {
-            console.warn(`⚠️ Revisions property for page: ${pageTitle} at ${apiUrl} is null`);
+            warn(`⚠️ Revisions property for page: ${pageTitle} at ${apiUrl} is null`);
             return null;
         }
 
@@ -233,7 +264,7 @@ async function fetchPageExtract(pageTitle, apiUrl) {
         return { text: parsedText, author, timestamp, category };
 
     } catch (error) {
-        console.error(`❌ Error fetching ${pageTitle} from ${apiUrl}:`, error.message);
+        warn(`❌ Error fetching ${pageTitle} from ${apiUrl}:`, error.message);
         return null;
     }
 }
@@ -241,11 +272,11 @@ async function fetchPageExtract(pageTitle, apiUrl) {
 /**
  * Fetches games to scrape from the database, prioritizing those that
  * have never been scraped or were scraped longest ago.
- * @param {Client} client - The connected PostgreSQL client
+ * @param {Pool} pool - The connected PostgreSQL pool
  * @returns {Promise<Array>} Array of game objects to scrape
  */
-async function fetchGamesToScrape(client) {
-    const gamesResult = await client.query('SELECT id, title, fandom_url FROM t_games ORDER BY last_time_scraped NULLS FIRST');
+async function fetchGamesToScrape(pool) {
+    const gamesResult = await pool.query('SELECT id, title, fandom_url FROM t_games ORDER BY last_time_scraped NULLS FIRST');
     const games = gamesResult.rows;
 
     if (games.length === 0) {
@@ -259,13 +290,20 @@ async function fetchGamesToScrape(client) {
  * Processes a single game by fetching its pages, extracting content in batches,
  * and saving the documents to the database.
  * @param {Object} game - The game object from the database
- * @param {Client} client - The connected PostgreSQL client
+ * @param {Pool} pool - The connected PostgreSQL pool
+ * @param {Object} multibar - The CLI progress multibar instance (if not verbose)
  */
-async function processSingleGame(game, client) {
+async function processSingleGame(game, pool, multibar) {
     const apiUrl = game.fandom_url;
-    console.log(`\n======================================================`);
-    console.log(`🎮 Starting extraction for: ${game.title}`);
-    console.log(`======================================================`);
+    log(`\n======================================================`);
+    log(`🎮 Starting extraction for: ${game.title}`);
+    log(`======================================================`);
+
+    let bar;
+    if (multibar && !VERBOSE) {
+        // Create an initial indeterminate bar while we fetch the titles
+        bar = multibar.create(100, 0, { gameTitle: game.title.padEnd(25), status: 'Fetching Titles...' });
+    }
 
     // We now scope the dataset array PER GAME to avoid out-of-memory errors
     // when scraping hundreds of wikis.
@@ -279,11 +317,18 @@ async function processSingleGame(game, client) {
 
     if (pagesToScrape.length === 0) {
         // Mark as scraped even if empty so we don't infinitely retry a broken wiki
-        await client.query('UPDATE t_games SET last_time_scraped = CURRENT_TIMESTAMP WHERE id = $1', [game.id]);
+        await pool.query('UPDATE t_games SET last_time_scraped = CURRENT_TIMESTAMP WHERE id = $1', [game.id]);
+        if (bar) bar.update(100, { status: 'Empty/Skipped' });
         return;
     }
 
-    console.log(`\nStarting content extraction from ${apiUrl} (in batches of ${CONCURRENT_BATCH_SIZE})...`);
+    if (bar) {
+        // Now that we know how many pages to scrape, update the bar's total
+        bar.setTotal(pagesToScrape.length);
+        bar.update(0, { status: 'Scraping Pages...' });
+    }
+
+    log(`\nStarting content extraction from ${apiUrl} (in batches of ${CONCURRENT_BATCH_SIZE})...`);
 
     // 2. Fetch the content in parallel batches
     for (let i = 0; i < pagesToScrape.length; i += CONCURRENT_BATCH_SIZE) {
@@ -291,11 +336,11 @@ async function processSingleGame(game, client) {
         const batchNum = Math.floor(i / CONCURRENT_BATCH_SIZE) + 1;
         const totalBatches = Math.ceil(pagesToScrape.length / CONCURRENT_BATCH_SIZE);
 
-        console.log(`\nProcessing Batch ${batchNum}/${totalBatches}...`);
+        log(`\nProcessing Batch ${batchNum}/${totalBatches}...`);
 
         // Create an array of Promises for the current batch
         const batchPromises = batchTitles.map(async (title) => {
-            console.log(`  -> Fetching: ${title}`);
+            log(`  -> Fetching: ${title}`);
             const pageData = await fetchPageExtract(title, apiUrl);
 
             if (pageData && pageData.text) {
@@ -319,9 +364,12 @@ async function processSingleGame(game, client) {
             if (outcome.status === 'fulfilled' && outcome.value) {
                 dataset.push(outcome.value);
             } else if (outcome.status === 'rejected') {
-                console.warn(`  ⚠️ A request in the batch failed:`, outcome.reason);
+                warn(`  ⚠️ A request in the batch failed:`, outcome.reason);
             }
         }
+
+        // Update the progress bar for this specific game
+        if (bar) bar.increment(batchTitles.length);
 
         // Be polite to the API to avoid getting IP banned
         await delay(1000);
@@ -329,19 +377,22 @@ async function processSingleGame(game, client) {
 
     // 3. Save the current game's dataset directly to PostgreSQL
     if (dataset.length > 0) {
-        console.log(`\nSaving ${dataset.length} documents for ${game.title} to database...`);
+        if (bar) bar.update(pagesToScrape.length, { status: 'Saving to DB...' });
+        log(`\nSaving ${dataset.length} documents for ${game.title} to database...`);
 
         for (const doc of dataset) {
-            await client.query(
+            await pool.query(
                 `INSERT INTO t_fandom_documents (title, source, text, date_added, author, category) VALUES ($1, $2, $3, $4, $5, $6)`,
                 [doc.title, doc.source, doc.text, doc.date_added, doc.author, doc.category]
             );
         }
-        console.log(`✅ Successfully saved documents for ${game.title}!`);
+        log(`✅ Successfully saved documents for ${game.title}!`);
     }
 
     // 4. Update the last_time_scraped timestamp for this game
-    await client.query('UPDATE t_games SET last_time_scraped = CURRENT_TIMESTAMP WHERE id = $1', [game.id]);
+    await pool.query('UPDATE t_games SET last_time_scraped = CURRENT_TIMESTAMP WHERE id = $1', [game.id]);
+
+    if (bar) bar.update(pagesToScrape.length, { status: 'Completed ✅' });
 }
 
 /**
@@ -349,12 +400,10 @@ async function processSingleGame(game, client) {
  */
 async function buildDataset() {
     console.log(`\nConnecting to PostgreSQL to fetch target games...`);
-    const client = new Client(dbConfig);
+    const pool = new Pool(dbConfig);
 
     try {
-        await client.connect();
-
-        const games = await fetchGamesToScrape(client);
+        const games = await fetchGamesToScrape(pool);
 
         if (games.length === 0) {
             return;
@@ -362,14 +411,50 @@ async function buildDataset() {
 
         console.log(`✅ Found ${games.length} games to process.`);
 
-        // Iterate over the configured games from the DB
-        for (const game of games) {
-            await processSingleGame(game, client);
+        if (!VERBOSE) {
+            console.log(`🚀 Processing in batches of ${MAX_CONCURRENT_GAMES} to maintain stable output...\n`);
         }
+
+        // Process games in distinct, limited concurrent batches.
+        // This prevents the terminal multibar from creating 100 rows at once
+        // and overflowing the terminal buffer causing scattered output.
+        for (let i = 0; i < games.length; i += MAX_CONCURRENT_GAMES) {
+            const gameBatch = games.slice(i, i + MAX_CONCURRENT_GAMES);
+
+            let multibar;
+            if (!VERBOSE) {
+                // Create a new MultiBar ONLY for the current batch
+                multibar = new cliProgress.MultiBar({
+                    format: '{gameTitle} |{bar}| {percentage}% || {value}/{total} Pages || {status}',
+                    barCompleteChar: '\u2588',
+                    barIncompleteChar: '\u2591',
+                    hideCursor: true,
+                    clearOnComplete: false // Leave the completed batch on screen to form a history log
+                });
+            }
+
+            const gamePromises = gameBatch.map(async (game) => {
+                try {
+                    await processSingleGame(game, pool, multibar);
+                } catch (err) {
+                    warn(`❌ Failed to completely process ${game.title}`, err.message);
+                }
+            });
+
+            await Promise.allSettled(gamePromises);
+
+            // Stop the multibar for this batch so it stops trying to redraw old rows
+            if (!VERBOSE && multibar) {
+                multibar.stop();
+            }
+        }
+
+        console.log(`\n🎉 All games processed successfully!`);
+
     } catch (err) {
         console.error(`\n❌ Script failed:`, err.message);
     } finally {
-        await client.end();
+        await pool.end();
     }
 }
 
