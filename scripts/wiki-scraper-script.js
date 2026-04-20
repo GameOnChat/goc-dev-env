@@ -1,4 +1,5 @@
 const { Client } = require('pg');
+const Parser = require('wikiparser-node');
 
 // --- Configuration ---
 // List of MediaWiki API endpoints you want to scrape
@@ -7,7 +8,10 @@ const WIKI_APIS = [
 ];
 
 // Limit the number of pages to fetch per wiki to avoid massive runtime for the POC
-const MAX_PAGES_PER_WIKI = 50;
+const MAX_PAGES_PER_WIKI = 50000;
+
+// Configurable batch size for parallel fetching
+const CONCURRENT_BATCH_SIZE = 10;
 
 // PostgreSQL connection configuration
 // Matches the settings in docker-compose.yml
@@ -23,21 +27,53 @@ const dbConfig = {
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 /**
- * Fetches a list of page titles from the given MediaWiki API.
- * @param {string} apiUrl
- * @param {number} limit
- * @returns {Promise<string[]>} Array of page titles
+ * Cleans raw WikiText by stripping out complex templates (like Infoboxes),
+ * HTML tags, and citations before it gets parsed into pure text.
+ * @param {string} text
+ * @returns {string} Cleaned text
  */
-async function fetchAllPageTitles(apiUrl, limit) {
-    console.log(`\nFetching list of pages from ${apiUrl}...`);
+function cleanWikiText(text) {
+    if (!text) return "";
 
-    // apnamespace "0" ensures we only get main articles, not user profiles or templates
+    let cleaned = text;
+
+    // Remove HTML comments
+    cleaned = cleaned.replaceAll(/<!--[\s\S]*?-->/g, '');
+
+    // Remove <ref> tags and citations
+    cleaned = cleaned.replaceAll(/<ref[^>]*>[\s\S]*?<\/ref>/g, '');
+    cleaned = cleaned.replaceAll(/<ref[^>]*\/>/g, '');
+
+    // Remove headers
+    cleaned = cleaned.replaceAll(/^(==).*(==)$/gm, '');
+    cleaned = cleaned.replaceAll(/^(\[\[Category:).*(]])$/gm, '');
+
+    // Recursively remove Wiki templates {{...}} like Infobox_Item, About, etc.
+    // A loop is used to properly strip out nested templates (e.g., {{Infobox {{Nested}} }})
+    let prev;
+    do {
+        prev = cleaned;
+        cleaned = cleaned.replaceAll(/\{\{[^{}]*\}\}/g, '');
+    } while (cleaned !== prev);
+
+    // Remove file and image embeds that just add noise
+    cleaned = cleaned.replaceAll(/\[\[(?:File|Image):[^\]]*\]\]/gi, '');
+
+    return cleaned;
+}
+
+/**
+ * Checks and logs the overall statistics of the given MediaWiki site.
+ * @param {string} apiUrl
+ */
+async function checkWikiStatistics(apiUrl) {
+    console.log(`\n📊 Checking site statistics for ${apiUrl}...`);
+
     const params = new URLSearchParams({
         action: "query",
-        format: "json",
-        list: "allpages",
-        aplimit: limit.toString(),
-        apnamespace: "0"
+        meta: "siteinfo",
+        siprop: "statistics",
+        format: "json"
     });
 
     try {
@@ -47,16 +83,87 @@ async function fetchAllPageTitles(apiUrl, limit) {
         }
 
         const data = await response.json();
-        const pages = data?.query?.allpages || [];
+        const stats = data?.query?.statistics;
 
-        const titles = pages.map(page => page.title);
-        console.log(`✅ Found ${titles.length} pages to scrape.`);
-
-        return titles;
+        if (stats) {
+            console.log(`   - Total Articles (Content Pages): ${stats.articles.toLocaleString()}`);
+            console.log(`   - Total Pages (Including Talk, Redirects, etc.): ${stats.pages.toLocaleString()}`);
+        } else {
+            console.log(`   - Statistics not available.`);
+        }
     } catch (error) {
-        console.error(`❌ Error fetching page list from ${apiUrl}:`, error.message);
-        return [];
+        console.error(`❌ Error fetching statistics for ${apiUrl}:`, error.message);
     }
+}
+
+/**
+ * Fetches a list of page titles from the given MediaWiki API, using pagination
+ * to retrieve up to the specified limit.
+ * @param {string} apiUrl
+ * @param {number} limit
+ * @returns {Promise<string[]>} Array of page titles
+ */
+async function fetchAllPageTitles(apiUrl, limit) {
+    console.log(`\nFetching list of pages from ${apiUrl}...`);
+
+    let allTitles = [];
+    let apcontinue = null;
+
+    // MediaWiki limits queries to 500 for standard users
+    const batchLimit = Math.min(limit, 500);
+
+    while (allTitles.length < limit) {
+        // apnamespace "0" ensures we only get main articles, not user profiles or templates
+        const params = new URLSearchParams({
+            action: "query",
+            format: "json",
+            list: "allpages",
+            aplimit: batchLimit.toString(),
+            apnamespace: "0"
+        });
+
+        if (apcontinue) {
+            params.append("apcontinue", apcontinue);
+        }
+
+        try {
+            const response = await fetch(`${apiUrl}?${params.toString()}`);
+            if (!response.ok) {
+                throw new Error(`HTTP error! status: ${response.status}`);
+            }
+
+            const data = await response.json();
+            const pages = data?.query?.allpages || [];
+
+            const titles = pages.map(page => page.title);
+            allTitles = allTitles.concat(titles);
+
+            console.log(`   Fetched ${allTitles.length} titles so far...`);
+
+            // Check if there are more pages to fetch
+            if (data.continue && data.continue.apcontinue) {
+                apcontinue = data.continue.apcontinue;
+            } else {
+                break; // No more pages
+            }
+
+            // If we've reached or exceeded our desired limit, trim and break
+            if (allTitles.length >= limit) {
+                allTitles = allTitles.slice(0, limit);
+                break;
+            }
+
+            // Small delay to be polite during pagination loops
+            await delay(500);
+
+        } catch (error) {
+            console.error(`❌ Error fetching page list from ${apiUrl}:`, error.message);
+            break;
+        }
+    }
+
+    console.log(`✅ Found a total of ${allTitles.length} pages to scrape.`);
+    return allTitles;
 }
 
 /**
@@ -109,7 +216,17 @@ async function fetchPageExtract(pageTitle, apiUrl) {
         const revision = revisions[0];
 
         // Extract the wikitext (supports both modern slots and older MediaWiki formats)
-        const text = revision?.slots?.main?.['*'] || revision?.['*'] || "";
+        const rawText = revision?.slots?.main?.['*'] || revision?.['*'] || "";
+
+        // 1. Pre-process to remove heavy WikiMedia noise (Infoboxes, tables, references)
+        const preCleanedText = cleanWikiText(rawText);
+
+        // 2. Parse the remaining wikitext to pure text
+        // 3. Remove excessive empty lines left behind by deleted templates
+        const parsedText = Parser.parse(preCleanedText).text()
+            .replace(/\n\s*\n/g, '\n\n')
+            .trim();
+
         const author = revision?.user || "Unknown";
         const timestamp = revision?.timestamp || new Date().toISOString();
 
@@ -119,7 +236,7 @@ async function fetchPageExtract(pageTitle, apiUrl) {
             ? categoryList.map(c => c.title.replace('Category:', '')).join(', ').substring(0, 250) // Cap to 250 chars for the DB VARCHAR
             : "Unknown";
 
-        return { text, author, timestamp, category };
+        return { text: parsedText, author, timestamp, category };
 
     } catch (error) {
         console.error(`❌ Error fetching ${pageTitle} from ${apiUrl}:`, error.message);
@@ -135,29 +252,52 @@ async function buildDataset() {
 
     // Iterate over the configured APIs
     for (const apiUrl of WIKI_APIS) {
-        // 1. Fetch the dynamic list of titles
+        // 0. Fetch and display wiki statistics
+        await checkWikiStatistics(apiUrl);
+
+        // 1. Fetch the dynamic list of titles using pagination
         const pagesToScrape = await fetchAllPageTitles(apiUrl, MAX_PAGES_PER_WIKI);
 
         if (pagesToScrape.length === 0) continue;
 
-        console.log(`\nStarting content extraction from ${apiUrl}...`);
+        console.log(`\nStarting content extraction from ${apiUrl} (in batches of ${CONCURRENT_BATCH_SIZE})...`);
 
-        // 2. Fetch the content for each title
-        for (const title of pagesToScrape) {
-            console.log(`Fetching: ${title}`);
-            const pageData = await fetchPageExtract(title, apiUrl);
+        // 2. Fetch the content in parallel batches
+        for (let i = 0; i < pagesToScrape.length; i += CONCURRENT_BATCH_SIZE) {
+            const batchTitles = pagesToScrape.slice(i, i + CONCURRENT_BATCH_SIZE);
+            const batchNum = Math.floor(i / CONCURRENT_BATCH_SIZE) + 1;
+            const totalBatches = Math.ceil(pagesToScrape.length / CONCURRENT_BATCH_SIZE);
 
-            if (pageData && pageData.text) {
-                // Append metadata here so that in Task 2.5, when loading into pgvector,
-                // you can filter by source or entity.
-                dataset.push({
-                    title: title,
-                    source: apiUrl,
-                    text: pageData.text,
-                    date_added: pageData.timestamp,
-                    author: pageData.author,
-                    category: pageData.category
-                });
+            console.log(`\nProcessing Batch ${batchNum}/${totalBatches}...`);
+
+            // Create an array of Promises for the current batch
+            const batchPromises = batchTitles.map(async (title) => {
+                console.log(`  -> Fetching: ${title}`);
+                const pageData = await fetchPageExtract(title, apiUrl);
+
+                if (pageData && pageData.text) {
+                    return {
+                        title: title,
+                        source: apiUrl,
+                        text: pageData.text,
+                        date_added: pageData.timestamp,
+                        author: pageData.author,
+                        category: pageData.category
+                    };
+                }
+                return null; // Return null if fetching failed or text is empty
+            });
+
+            // Wait for all requests in the current batch to settle (resolve or reject)
+            const batchResults = await Promise.allSettled(batchPromises);
+
+            // Extract successful results and push valid data into our dataset
+            for (const outcome of batchResults) {
+                if (outcome.status === 'fulfilled' && outcome.value) {
+                    dataset.push(outcome.value);
+                } else if (outcome.status === 'rejected') {
+                    console.warn(`  ⚠️ A request in the batch failed:`, outcome.reason);
+                }
             }
 
             // Be polite to the API to avoid getting IP banned
