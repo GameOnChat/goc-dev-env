@@ -382,8 +382,8 @@ async function processSingleGame(game, pool, multibar) {
 
         for (const doc of dataset) {
             await pool.query(
-                `INSERT INTO t_fandom_documents (title, source, text, date_added, author, category) VALUES ($1, $2, $3, $4, $5, $6)`,
-                [doc.title, doc.source, doc.text, doc.date_added, doc.author, doc.category]
+                `INSERT INTO t_fandom_documents (game_id, title, source, text, date_added, author, category) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+                [game.id, doc.title, doc.source, doc.text, doc.date_added, doc.author, doc.category]
             );
         }
         log(`✅ Successfully saved documents for ${game.title}!`);
