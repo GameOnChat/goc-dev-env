@@ -15,6 +15,8 @@ const MAX_CONCURRENT_GAMES = parseInt(process.env.MAX_CONCURRENT_GAMES || '3', 1
 
 // Verbose logging flag - suppresses detailed prints if false
 const VERBOSE = process.env.VERBOSE === 'true';
+const FILTER_BY_GAMES = process.env.FILTER_BY_GAMES && process.env.FILTER_BY_GAMES.split(',');
+const DRY_RUN = process.env.DRY_RUN === 'true';
 
 // PostgreSQL connection configuration
 // Matches the settings in docker-compose.yml
@@ -283,7 +285,11 @@ async function fetchGamesToScrape(pool) {
         console.log("⚠️ No games found in the t_games table. Please insert some games into the database first.");
     }
 
-    return games;
+    if (!FILTER_BY_GAMES) {
+        return games;
+    } else {
+        return games.filter(game => FILTER_BY_GAMES.includes(game.id));
+    }
 }
 
 /**
@@ -378,15 +384,24 @@ async function processSingleGame(game, pool, multibar) {
     // 3. Save the current game's dataset directly to PostgreSQL
     if (dataset.length > 0) {
         if (bar) bar.update(pagesToScrape.length, { status: 'Saving to DB...' });
-        log(`\nSaving ${dataset.length} documents for ${game.title} to database...`);
 
-        for (const doc of dataset) {
-            await pool.query(
-                `INSERT INTO t_fandom_documents (game_id, title, source, text, date_added, author, category) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-                [game.id, doc.title, doc.source, doc.text, doc.date_added, doc.author, doc.category]
-            );
+        if (DRY_RUN) {
+            log(`\nSaving ${dataset.length} documents for ${game.title} to database... (dry run)`);
+            log(`✅ Successfully saved documents for ${game.title}! (dry run)`);
+        } else {
+
+            log(`\nSaving ${dataset.length} documents for ${game.title} to database...`);
+
+            for (const doc of dataset) {
+                await pool.query(
+                    `INSERT INTO t_fandom_documents (game_id, title, source, text, date_added, author, category)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+                    [game.id, doc.title, doc.source, doc.text, doc.date_added, doc.author, doc.category]
+                );
+            }
+
+            log(`✅ Successfully saved documents for ${game.title}!`);
         }
-        log(`✅ Successfully saved documents for ${game.title}!`);
     }
 
     // 4. Update the last_time_scraped timestamp for this game
