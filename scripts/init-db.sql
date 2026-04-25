@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS t_fandom_documents (
                                                   author VARCHAR(255),
                                                   category VARCHAR(255),
                                                   created_at TIMESTAMP DEFAULT NOW()
-);
+t
 
 -- 4. Document chunks table for embeddings
 CREATE TABLE IF NOT EXISTS t_fandom_document_chunks (
@@ -33,8 +33,8 @@ CREATE TABLE IF NOT EXISTS t_fandom_document_chunks (
                                                         doc_id BIGSERIAL NOT NULL REFERENCES t_fandom_documents(id) ON DELETE CASCADE,
                                                         game_id BIGINT REFERENCES t_games(id) ON DELETE CASCADE,
                                                         chunk JSONB,
-    -- OpenAI text-embedding-3-small outputs 1536 dimensions
-                                                        embedding VECTOR(1536),
+    -- OpenAI text-embedding-3-small outputs 384 dimensions
+                                                        embedding VECTOR(384),
                                                         created_at TIMESTAMP DEFAULT NOW()
 );
 
