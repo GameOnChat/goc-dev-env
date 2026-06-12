@@ -23,6 +23,7 @@
     "dotenv": "^17.4.2",
     "llamaindex": "^0.12.1",
     "pg": "^8.20.0",
+    "robots-parser": "^3.0.1",
     "wikiparser-node": "^1.38.1"
   }
 }

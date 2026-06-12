@@ -2,6 +2,7 @@ require('dotenv').config({ path: '../.env' });
 const { Pool } = require('pg'); // Upgraded to Pool for concurrent connections
 const Parser = require('wikiparser-node');
 const cliProgress = require('cli-progress');
+const robotsParser = require('robots-parser');
 
 // Limit the number of pages to fetch per wiki to avoid massive runtime for the POC
 const MAX_PAGES_PER_WIKI = parseInt(process.env.MAX_PAGES_PER_WIKI || '5000', 10);
@@ -130,7 +131,7 @@ async function checkWikiStatistics(apiUrl) {
  * @param {number} limit
  * @returns {Promise<string[]>} Array of page titles
  */
-async function fetchAllPageTitles(apiUrl, limit) {
+async function fetchAllPageTitles(apiUrl, limit, delayMs = 1000) {
     log(`\nFetching list of pages from ${apiUrl}...`);
 
     let allTitles = [];
@@ -181,7 +182,7 @@ async function fetchAllPageTitles(apiUrl, limit) {
             }
 
             // Small delay to be polite during pagination loops
-            await delay(500);
+            await delay(delayMs);
 
         } catch (error) {
             warn(`❌ Error fetching page list from ${apiUrl}:`, error.message);
@@ -292,6 +293,24 @@ async function fetchGamesToScrape(pool) {
     }
 }
 
+const robotsCache = new Map();
+
+async function fetchCrawlDelayMs(baseUrl, defaultMs = 1000) {
+    if (robotsCache.has(baseUrl)) return robotsCache.get(baseUrl);
+    let delayMs = defaultMs;
+    try {
+        const res = await fetch(`${baseUrl}/robots.txt`);
+        if (res.ok) {
+            const text = await res.text();
+            const robots = robotsParser(`${baseUrl}/robots.txt`, text);
+            const secs = robots.getCrawlDelay('*');
+            if (secs !== undefined) delayMs = Math.round(secs * 1000);
+        }
+    } catch { /* use default */ }
+    robotsCache.set(baseUrl, delayMs);
+    return delayMs;
+}
+
 /**
  * Processes a single game by fetching its pages, extracting content in batches,
  * and saving the documents to the database.
@@ -304,6 +323,10 @@ async function processSingleGame(game, pool, multibar) {
     log(`\n======================================================`);
     log(`🎮 Starting extraction for: ${game.title}`);
     log(`======================================================`);
+
+    const baseUrl = new URL(apiUrl).origin;
+    const crawlDelayMs = await fetchCrawlDelayMs(baseUrl);
+    console.log(`🤖 ${new URL(baseUrl).hostname} — crawl-delay: ${crawlDelayMs}ms`);
 
     let bar;
     if (multibar && !VERBOSE) {
@@ -319,7 +342,7 @@ async function processSingleGame(game, pool, multibar) {
     await checkWikiStatistics(apiUrl);
 
     // 1. Fetch the dynamic list of titles using pagination
-    const pagesToScrape = await fetchAllPageTitles(apiUrl, MAX_PAGES_PER_WIKI);
+    const pagesToScrape = await fetchAllPageTitles(apiUrl, MAX_PAGES_PER_WIKI, crawlDelayMs);
 
     if (pagesToScrape.length === 0) {
         // Mark as scraped even if empty so we don't infinitely retry a broken wiki
@@ -377,8 +400,8 @@ async function processSingleGame(game, pool, multibar) {
         // Update the progress bar for this specific game
         if (bar) bar.increment(batchTitles.length);
 
-        // Be polite to the API to avoid getting IP banned
-        await delay(1000);
+        // Be polite to the API — honor robots.txt crawl-delay
+        await delay(crawlDelayMs);
     }
 
     // 3. Save the current game's dataset directly to PostgreSQL
