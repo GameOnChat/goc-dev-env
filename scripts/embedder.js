@@ -1,6 +1,6 @@
 require('dotenv').config({ path: '../.env' });
 const { Pool } = require('pg');
-const { OpenAIEmbedding } = require('llamaindex');
+const { OpenAIEmbedding } = require('@llamaindex/openai');
 const cliProgress = require('cli-progress');
 
 // Configurable settings
@@ -8,6 +8,7 @@ const cliProgress = require('cli-progress');
 const EMBEDDING_BATCH_SIZE = parseInt(process.env.EMBEDDING_BATCH_SIZE || '100', 10);
 const MAX_CONCURRENT_GAMES = parseInt(process.env.MAX_CONCURRENT_GAMES || '3', 10);
 const VERBOSE = process.env.VERBOSE === 'true';
+const EMBEDDING_DIMENSIONS = parseInt(process.env.EMBEDDING_DIMENSIONS || '384', 10);
 
 // Check for OpenAI API Key
 if (!process.env.OPENAI_API_KEY) {
@@ -19,7 +20,7 @@ if (!process.env.OPENAI_API_KEY) {
 // We specifically request 384 dimensions to match our Postgres schema
 const embedModel = new OpenAIEmbedding({
     model: "text-embedding-3-small",
-    dimensions: 384,
+    dimensions: EMBEDDING_DIMENSIONS,
 });
 
 // PostgreSQL connection configuration
@@ -34,7 +35,7 @@ const dbConfig = {
 console.log('\n--- Embedder Configuration ---');
 console.log(`EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE}`);
 console.log(`MAX_CONCURRENT_GAMES: ${MAX_CONCURRENT_GAMES}`);
-console.log(`DIMENSIONS: 384`);
+console.log(`DIMENSIONS: ${EMBEDDING_DIMENSIONS}`);
 console.log(`VERBOSE: ${VERBOSE}`);
 console.log('------------------------------\n');
 
@@ -49,6 +50,9 @@ function warn(msg, err) {
         else console.warn(msg);
     }
 }
+
+// Helper function to pause execution and avoid API rate limits
+const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 /**
  * Fetches games from the database.
@@ -75,8 +79,8 @@ async function processSingleGameEmbeddings(game, pool, multibar) {
     // Fetch chunks for this game that DO NOT have an embedding yet
     // This allows the script to safely resume if it crashes or is stopped
     const unembeddedChunksResult = await pool.query(`
-        SELECT id, chunk->>'text' as text 
-        FROM t_fandom_document_chunks 
+        SELECT id, chunk->>'text' as text
+        FROM t_fandom_document_chunks
         WHERE game_id = $1 AND embedding IS NULL
     `, [game.id]);
 
@@ -103,27 +107,46 @@ async function processSingleGameEmbeddings(game, pool, multibar) {
         const batch = chunks.slice(i, i + EMBEDDING_BATCH_SIZE);
         const batchTexts = batch.map(c => c.text);
 
-        try {
-            // Get embeddings from OpenAI for the whole batch at once
-            const embeddings = await embedModel.getTextEmbeddings(batchTexts);
+        let retries = 3;
+        let success = false;
 
-            // Update the database with the new embeddings
-            const updatePromises = batch.map((item, index) => {
-                // pgvector expects embeddings in a bracketed array format like '[0.1, 0.2, ...]'
-                const vectorStr = `[${embeddings[index].join(',')}]`;
-                return pool.query(`
-                    UPDATE t_fandom_document_chunks 
-                    SET embedding = $1 
-                    WHERE id = $2
-                `, [vectorStr, item.id]);
-            });
+        while (!success && retries > 0) {
+            try {
+                // Get embeddings from OpenAI for the whole batch at once
+                const embeddings = await embedModel.getTextEmbeddings(batchTexts);
 
-            await Promise.all(updatePromises);
+                // Update the database with the new embeddings
+                const updatePromises = batch.map((item, index) => {
+                    // pgvector expects embeddings in a bracketed array format like '[0.1, 0.2, ...]'
+                    const vectorStr = `[${embeddings[index].join(',')}]`;
+                    return pool.query(`
+                        UPDATE t_fandom_document_chunks 
+                        SET embedding = $1 
+                        WHERE id = $2
+                    `, [vectorStr, item.id]);
+                });
 
-            if (bar) bar.increment(batch.length);
+                await Promise.all(updatePromises);
 
-        } catch (err) {
-            warn(`❌ Failed to embed batch for ${game.title}:`, err.message);
+                if (bar) bar.increment(batch.length);
+                success = true;
+
+            } catch (err) {
+                const isRateLimit = err.status === 429 || err.statusCode === 429 || (err.message && err.message.includes('429')) || (err.message && err.message.toLowerCase().includes('rate limit'));
+
+                if (isRateLimit) {
+                    retries--;
+                    if (retries > 0) {
+                        warn(`⚠️ Rate limit hit for ${game.title}. Cooling down for 3s... (${retries} retries left)`);
+                        await delay(3000);
+                    } else {
+                        warn(`❌ Failed to embed batch for ${game.title} after retries:`, err.message);
+                    }
+                } else {
+                    warn(`❌ Non-retriable error for ${game.title}:`, err.message);
+                    break; // Exit the while loop to skip retries for non-rate limit errors
+                }
+            }
         }
     }
 

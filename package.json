@@ -18,6 +18,7 @@
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "dependencies": {
+    "@llamaindex/openai": "^0.4.22",
     "cli-progress": "^3.12.0",
     "dotenv": "^17.4.2",
     "llamaindex": "^0.12.1",

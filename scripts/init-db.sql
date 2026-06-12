@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS t_fandom_documents (
                                                   author VARCHAR(255),
                                                   category VARCHAR(255),
                                                   created_at TIMESTAMP DEFAULT NOW()
-t
+);
 
 -- 4. Document chunks table for embeddings
 CREATE TABLE IF NOT EXISTS t_fandom_document_chunks (
