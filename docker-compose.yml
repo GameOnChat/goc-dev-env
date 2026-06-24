@@ -37,5 +37,23 @@ services:
       timeout: 5s
       retries: 3
 
+  goc-lore-agent:
+    build: ../goc-lore-agent
+    container_name: gamerchat-lore-agent
+    restart: always
+    ports:
+      - "3002:3002"
+    environment:
+      - PORT=3002
+      - RETRIEVER_URL=http://goc-rag-retriever:3000
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+    depends_on:
+      - goc-rag-retriever
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3002/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
 volumes:
   pgdata:
