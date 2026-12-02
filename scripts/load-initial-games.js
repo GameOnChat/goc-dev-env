@@ -1,20 +1,25 @@
-require('dotenv').config({ path: '../.env' });
+require('dotenv').config({ path: process.env.ENV_FILE || '../.env' });
 const { Client } = require('pg');
 const fs = require('fs');
 const path = require('path');
 
 // PostgreSQL connection configuration
-// Matches the defaults from our docker-compose.yml
-const dbConfig = {
-    user: process.env.POSTGRES_USER,
-    host: 'localhost',
-    database: process.env.POSTGRES_DB,
-    password: process.env.POSTGRES_PASSWORD,
-    port: 5432,
-};
+// Supports DATABASE_URL or individual POSTGRES_* variables (defaults match docker-compose.yml)
+const dbConfig = process.env.DATABASE_URL
+    ? { connectionString: process.env.DATABASE_URL }
+    : {
+        user: process.env.POSTGRES_USER,
+        host: process.env.POSTGRES_HOST || 'localhost',
+        database: process.env.POSTGRES_DB,
+        password: process.env.POSTGRES_PASSWORD,
+        port: parseInt(process.env.POSTGRES_PORT || '5432', 10),
+    };
 
 async function loadGamesToDatabase() {
-    console.log(`\n🔌 Connecting to PostgreSQL database...`);
+    const dbTarget = process.env.DATABASE_URL
+        ? 'using DATABASE_URL'
+        : `${dbConfig.host}:${dbConfig.port}/${dbConfig.database}`;
+    console.log(`\n🔌 Connecting to PostgreSQL database (${dbTarget})...`);
     const client = new Client(dbConfig);
 
     try {

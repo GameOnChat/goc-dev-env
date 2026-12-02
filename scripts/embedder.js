@@ -1,4 +1,4 @@
-require('dotenv').config({ path: '../.env' });
+require('dotenv').config({ path: process.env.ENV_FILE || '../.env' });
 const { Pool } = require('pg');
 const { OpenAIEmbedding } = require('@llamaindex/openai');
 const cliProgress = require('cli-progress');
@@ -24,19 +24,30 @@ const embedModel = new OpenAIEmbedding({
 });
 
 // PostgreSQL connection configuration
-const dbConfig = {
-    user: process.env.POSTGRES_USER,
-    host: 'localhost',
-    database: process.env.POSTGRES_DB,
-    password: process.env.POSTGRES_PASSWORD,
-    port: 5432,
-};
+// Supports DATABASE_URL or individual POSTGRES_* variables (defaults match docker-compose.yml)
+const dbConfig = process.env.DATABASE_URL
+    ? { connectionString: process.env.DATABASE_URL }
+    : {
+        user: process.env.POSTGRES_USER,
+        host: process.env.POSTGRES_HOST || 'localhost',
+        database: process.env.POSTGRES_DB,
+        password: process.env.POSTGRES_PASSWORD,
+        port: parseInt(process.env.POSTGRES_PORT || '5432', 10),
+    };
 
 console.log('\n--- Embedder Configuration ---');
 console.log(`EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE}`);
 console.log(`MAX_CONCURRENT_GAMES: ${MAX_CONCURRENT_GAMES}`);
 console.log(`DIMENSIONS: ${EMBEDDING_DIMENSIONS}`);
 console.log(`VERBOSE: ${VERBOSE}`);
+if (process.env.DATABASE_URL) {
+    console.log('DATABASE: using DATABASE_URL');
+} else {
+    console.log(`POSTGRES_HOST: ${dbConfig.host}`);
+    console.log(`POSTGRES_PORT: ${dbConfig.port}`);
+    console.log(`POSTGRES_USER: ${dbConfig.user}`);
+    console.log(`POSTGRES_DB: ${dbConfig.database}`);
+}
 console.log('------------------------------\n');
 
 // Helper logging functions
