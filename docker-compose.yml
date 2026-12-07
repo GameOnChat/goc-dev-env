@@ -1,28 +1,30 @@
-version: '3.8'
-
 services:
-  db:
-    # We use the official pgvector image which includes PostgreSQL 16 + the vector extension
+  goc-db-lore:
     image: pgvector/pgvector:pg16
-    container_name: gamerchat-db
+    container_name: goc-db-lore
     restart: always
     env_file:
       - .env
     ports:
       - "5432:5432"
     volumes:
-      - pgdata:/db
+      - pgdata:/var/lib/postgresql/data
       - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
-  goc-rag-retriever:
+  goc-retriever-lore:
     build: ../goc-rag-retriever
-    container_name: gamerchat-retriever
+    container_name: goc-retriever-lore
     restart: always
     ports:
-      - "3000:3000"
+      - "3001:3001"
     environment:
-      - PORT=3000
-      - POSTGRES_HOST=db
+      - PORT=3001
+      - POSTGRES_HOST=goc-db-lore
       - POSTGRES_PORT=5432
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
@@ -30,9 +32,31 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - EMBEDDING_DIMENSIONS=384
     depends_on:
-      - db
+      goc-db-lore:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  goc-lore-agent:
+    build: ../goc-lore-agent
+    container_name: goc-lore-agent
+    restart: always
+    ports:
+      - "3011:3011"
+    environment:
+      - PORT=3011
+      - RETRIEVER_URL=http://goc-retriever-lore:3001
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
+      - OPENAI_TEMPERATURE=${OPENAI_TEMPERATURE:-0.2}
+    depends_on:
+      goc-retriever-lore:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3011/health"]
       interval: 10s
       timeout: 5s
       retries: 3

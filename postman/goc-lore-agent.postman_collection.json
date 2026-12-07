@@ -1,0 +1,406 @@
+{
+  "info": {
+    "_postman_id": "a7c2d6e0-9f41-4c23-8b1e-4b3b8c9d0e11",
+    "name": "GameOnChat — Lore Keeper (Milestone 1)",
+    "description": "Postman Collection v2.1 for testing goc-lore-agent (:3011) and goc-retriever-lore (:3001).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "lore_agent_url",
+      "value": "http://localhost:3011",
+      "type": "string"
+    },
+    {
+      "key": "retriever_lore_url",
+      "value": "http://localhost:3001",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Lore Agent (goc-lore-agent)",
+      "item": [
+        {
+          "name": "GET /health — Agent & Retriever Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Retriever is up', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('ok');",
+                  "  pm.expect(body.info.retriever.status).to.eql('up');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{lore_agent_url}}/health",
+              "host": [
+                "{{lore_agent_url}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Checks that goc-lore-agent is running and can reach goc-retriever-lore."
+          },
+          "response": []
+        },
+        {
+          "name": "POST /chat — Lore Search (Elden Ring)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Returns content and grounded sources', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.content).to.be.a('string').and.not.be.empty;",
+                  "  pm.expect(body.sources).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"Who is Malenia in Elden Ring and what happened during her battle with Radahn?\",\n  \"session_id\": \"postman-elden-ring-1\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{lore_agent_url}}/chat",
+              "host": [
+                "{{lore_agent_url}}"
+              ],
+              "path": [
+                "chat"
+              ]
+            },
+            "description": "Triggers the search_lore_database tool with Elden Ring lore."
+          },
+          "response": []
+        },
+        {
+          "name": "POST /chat — Character Timeline (Cyberpunk 2077)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Returns chronological timeline and sources', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.content).to.be.a('string').and.not.be.empty;",
+                  "  pm.expect(body.sources).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"Give me a chronological timeline of Johnny Silverhand's history in Cyberpunk 2077.\",\n  \"session_id\": \"postman-cyberpunk-1\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{lore_agent_url}}/chat",
+              "host": [
+                "{{lore_agent_url}}"
+              ],
+              "path": [
+                "chat"
+              ]
+            },
+            "description": "Triggers the summarize_timeline_events tool (top_k=20 + chronological synthesis)."
+          },
+          "response": []
+        },
+        {
+          "name": "POST /chat — Multi-Turn Follow-Up",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Returns grounded follow-up answer', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.content).to.be.a('string').and.not.be.empty;",
+                  "  pm.expect(body.sources).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"What happened to him after the Arasaka Tower raid?\",\n  \"session_id\": \"postman-cyberpunk-1\",\n  \"conversation_history\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Who is Johnny Silverhand in Cyberpunk 2077?\"\n    },\n    {\n      \"role\": \"assistant\",\n      \"content\": \"Johnny Silverhand was the lead singer of Samurai and a Rockerboy who fought against Arasaka.\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{lore_agent_url}}/chat",
+              "host": [
+                "{{lore_agent_url}}"
+              ],
+              "path": [
+                "chat"
+              ]
+            },
+            "description": "Verifies conversation_history is mapped into LangChain chat_history."
+          },
+          "response": []
+        },
+        {
+          "name": "POST /chat — Lore Search (Fallout)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"What was the true purpose of Vault-Tec's vaults in Fallout?\",\n  \"session_id\": \"postman-fallout-1\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{lore_agent_url}}/chat",
+              "host": [
+                "{{lore_agent_url}}"
+              ],
+              "path": [
+                "chat"
+              ]
+            },
+            "description": "Queries Fallout lore."
+          },
+          "response": []
+        },
+        {
+          "name": "POST /chat — Validation Error (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 400', function () {",
+                  "  pm.response.to.have.status(400);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"\",\n  \"unexpected_field\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{lore_agent_url}}/chat",
+              "host": [
+                "{{lore_agent_url}}"
+              ],
+              "path": [
+                "chat"
+              ]
+            },
+            "description": "Verifies ValidationPipe rejects empty message and non-whitelisted fields."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Lore Retriever (goc-retriever-lore)",
+      "item": [
+        {
+          "name": "GET /health — Retriever Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{retriever_lore_url}}/health",
+              "host": [
+                "{{retriever_lore_url}}"
+              ],
+              "path": [
+                "health"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "POST /retrieve — Filtered by Universe (Fallout)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Returns non-empty results array', function () {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.results).to.be.an('array').and.not.be.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"Vault-Tec experiments\",\n  \"top_k\": 5,\n  \"filters\": {\n    \"universe\": \"Fallout\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{retriever_lore_url}}/retrieve",
+              "host": [
+                "{{retriever_lore_url}}"
+              ],
+              "path": [
+                "retrieve"
+              ]
+            },
+            "description": "Directly tests POST /retrieve with filters.universe."
+          },
+          "response": []
+        },
+        {
+          "name": "POST /retrieve — Unfiltered Semantic Search",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"Geralt of Rivia witcher mutations\",\n  \"top_k\": 5\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{retriever_lore_url}}/retrieve",
+              "host": [
+                "{{retriever_lore_url}}"
+              ],
+              "path": [
+                "retrieve"
+              ]
+            },
+            "description": "Directly tests POST /retrieve without a universe filter."
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}
